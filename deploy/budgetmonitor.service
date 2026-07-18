@@ -5,22 +5,13 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# Adjust User and the two paths to match your Pi.
-User=pi
-WorkingDirectory=/home/pi/BudgetMonitorWeb/backend
-# dotenv loads backend/.env from WorkingDirectory automatically.
-# NODE_ENV is informational here; static serving is enabled whenever
-# ../frontend/dist exists (i.e. after you run the frontend build).
+User=albahaca
+WorkingDirectory=/home/albahaca/BudgetMonitorWeb/backend
 Environment=NODE_ENV=production
 Environment=PORT=3000
-# Use the absolute path from `which node` (NodeSource puts it at /usr/bin/node).
 ExecStart=/usr/bin/node server.js
 Restart=on-failure
 RestartSec=3
-
-# To serve directly on port 80 without running as root, uncomment both:
-# Environment=PORT=80
-# AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 [Install]
 WantedBy=multi-user.target

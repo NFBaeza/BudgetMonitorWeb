@@ -2,6 +2,11 @@ node_modules/
 dist/
 .env
 .env.local
+.claude
 *.log
 .DS_Store
 backend/uploads/
+
+# Local bank-statement samples (personal financial data — never commit)
+*.pdf
+backend/parsers/__pycache__/

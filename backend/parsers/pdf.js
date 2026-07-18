@@ -33,7 +33,26 @@ export async function parsePdf(buffer, { bank, accountType, accountName }) {
     const resolved = cmdTemplate.replace('{bank}', bank).replace('{accountType}', accountType)
     const [bin, ...args] = resolved.split(' ').filter(Boolean)
     const { stdout } = await execFileAsync(bin, [...args, tmp], { maxBuffer: 10 * 1024 * 1024 })
-    const parsed = JSON.parse(stdout)
+
+    let parsed
+    try {
+      parsed = JSON.parse(stdout)
+    } catch {
+      const e = new Error(`PDF parser produced no valid JSON. Output: ${stdout.slice(0, 300)}`)
+      e.status = 502
+      throw e
+    }
+    // The parser emits either an array (success) or { error } it wants surfaced.
+    if (parsed && parsed.error) {
+      const e = new Error(parsed.error)
+      e.status = 422
+      throw e
+    }
+    if (!Array.isArray(parsed)) {
+      const e = new Error('PDF parser did not return a transaction array.')
+      e.status = 502
+      throw e
+    }
     return parsed.map((t) => ({ ...t, account: accountName }))
   } finally {
     await unlink(tmp).catch(() => {})

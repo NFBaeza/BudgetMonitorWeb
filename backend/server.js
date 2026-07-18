@@ -3,6 +3,7 @@ import express from 'express'
 import cors from 'cors'
 import multer from 'multer'
 import { createClient } from '@supabase/supabase-js'
+import ws from 'ws'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { existsSync } from 'node:fs'
@@ -25,6 +26,9 @@ function clientForToken(token) {
   return createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
     global: { headers: { Authorization: `Bearer ${token}` } },
     auth: { persistSession: false, autoRefreshToken: false },
+    // Node < 22 has no global WebSocket; supabase-js eagerly inits a realtime
+    // client, so supply the ws transport even though we don't use realtime.
+    realtime: { transport: ws },
   })
 }
 

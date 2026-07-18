@@ -2,16 +2,23 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../auth/AuthProvider'
 import Modal from '../components/Modal'
-import { formatMoney } from '../lib/reports'
+import BankSelect from '../components/BankSelect'
+import { formatMoney, isCreditType, accountCurrency } from '../lib/reports'
+import { bankLabel, pdfSupported, pdfWarning } from '../lib/banks'
+import { useI18n } from '../i18n/LanguageProvider'
 
-const TYPES = ['debit', 'credit', 'investment']
-// Banks that ship with a built-in statement parser — offered as autocomplete
-// suggestions only. The bank field is free text, so any bank name can be added.
-const BANKS = ['santander', 'chile', 'estado', 'bice']
+const TYPES = ['debit', 'credit_national', 'credit_international', 'investment']
+// Stored type codes we can render a translated label for (includes the legacy
+// 'credit' code from before the national/international split). Codes are DB
+// values and never change — only the displayed label is translated.
+const TYPE_CODES = [...TYPES, 'credit']
 const emptyForm = { name: '', type: 'debit', limit: '', bank: '' }
 
 export default function Accounts() {
+  const { t } = useI18n()
   const { user } = useAuth()
+  // Translate the displayed type label only; unknown codes render as-is.
+  const typeLabel = (type) => (TYPE_CODES.includes(type) ? t(`accounts.types.${type}`) : type)
   const [rows, setRows] = useState([])
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(null)
@@ -34,15 +41,15 @@ export default function Accounts() {
     e.preventDefault()
     setError('')
     // Schema CHECK: credit accounts require a limit.
-    if (form.type === 'credit' && form.limit === '') {
-      return setError('Credit accounts require a limit.')
+    if (isCreditType(form.type) && form.limit === '') {
+      return setError(t('accounts.creditLimitRequired'))
     }
     const payload = {
       user_id: user.id,
       name: form.name,
       type: form.type,
       bank: form.bank.trim().toUpperCase() || null,
-      limit: form.type === 'credit' ? parseInt(form.limit, 10) : (form.limit === '' ? null : parseInt(form.limit, 10)),
+      limit: isCreditType(form.type) ? parseInt(form.limit, 10) : (form.limit === '' ? null : parseInt(form.limit, 10)),
     }
     try {
       if (editing.id) {
@@ -58,7 +65,7 @@ export default function Accounts() {
   }
 
   async function remove(r) {
-    if (!confirm(`Delete account "${r.name}"?`)) return
+    if (!confirm(t('accounts.deleteConfirm', { name: r.name }))) return
     const { error } = await supabase.from('accounts').delete().eq('id', r.id)
     if (error) return setError(error.message)
     await load()
@@ -67,24 +74,33 @@ export default function Accounts() {
   return (
     <div>
       <div className="page-head">
-        <h2>Accounts</h2>
-        <button className="btn primary" onClick={openNew}>+ Add</button>
+        <h2>{t('nav.accounts')}</h2>
+        <button className="btn primary" onClick={openNew}>+ {t('common.add')}</button>
       </div>
       {error && <div className="alert error">{error}</div>}
 
       <div className="card">
         <table className="table">
-          <thead><tr><th>Name</th><th>Bank</th><th>Type</th><th className="right">Limit</th><th></th></tr></thead>
+          <thead><tr><th>{t('accounts.name')}</th><th>{t('accounts.bank')}</th><th>{t('accounts.type')}</th><th className="right">{t('accounts.limit')}</th><th></th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
                 <td>{r.name}</td>
-                <td>{r.bank ?? '—'}</td>
-                <td>{r.type}</td>
-                <td className="right">{r.type === 'credit' ? formatMoney(r.limit) : '—'}</td>
+                <td>
+                  {r.bank ? (
+                    <span className="row gap">
+                      {bankLabel(r.bank)}
+                      {!pdfSupported(r.bank) && (
+                        <span className="bank-warn" title={pdfWarning(r.bank)} role="img" aria-label={pdfWarning(r.bank)}>▲</span>
+                      )}
+                    </span>
+                  ) : '—'}
+                </td>
+                <td>{typeLabel(r.type)}</td>
+                <td className="right">{isCreditType(r.type) ? formatMoney(r.limit, accountCurrency(r.type)) : '—'}</td>
                 <td className="right nowrap">
-                  <button className="link" onClick={() => openEdit(r)}>Edit</button>
-                  <button className="link danger" onClick={() => remove(r)}>Delete</button>
+                  <button className="link" onClick={() => openEdit(r)}>{t('common.edit')}</button>
+                  <button className="link danger" onClick={() => remove(r)}>{t('common.delete')}</button>
                 </td>
               </tr>
             ))}
@@ -93,33 +109,29 @@ export default function Accounts() {
       </div>
 
       {editing && (
-        <Modal title={editing.id ? 'Edit account' : 'Add account'} onClose={() => setEditing(null)}>
+        <Modal title={editing.id ? t('accounts.editTitle') : t('accounts.addTitle')} onClose={() => setEditing(null)}>
           <form onSubmit={save} className="form">
-            <label>Name</label>
+            <label>{t('accounts.name')}</label>
             <input value={form.name} required onChange={(e) => setForm({ ...form, name: e.target.value })} />
 
-            <label>Type</label>
+            <label>{t('accounts.type')}</label>
             <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-              {TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              {TYPES.map((code) => <option key={code} value={code}>{typeLabel(code)}</option>)}
             </select>
 
-            <label>Bank (for statement import)</label>
-            <input
-              list="bank-list"
+            <label>{t('accounts.bankImportLabel')}</label>
+            <BankSelect
               value={form.bank}
-              placeholder="e.g. SANTANDER"
-              onChange={(e) => setForm({ ...form, bank: e.target.value.toUpperCase() })}
+              usedValues={rows.map((r) => r.bank)}
+              onChange={(bank) => setForm({ ...form, bank })}
             />
-            <datalist id="bank-list">
-              {BANKS.map((b) => <option key={b} value={b.toUpperCase()} />)}
-            </datalist>
 
-            <label>Limit {form.type === 'credit' ? '(required)' : '(optional)'}</label>
+            <label>{t('accounts.limit')} {isCreditType(form.type) ? t('accounts.limitRequired', { currency: accountCurrency(form.type) }) : t('accounts.limitOptional')}</label>
             <input type="number" value={form.limit} onChange={(e) => setForm({ ...form, limit: e.target.value })} />
 
             <div className="row gap end">
-              <button type="button" className="btn" onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" className="btn primary">Save</button>
+              <button type="button" className="btn" onClick={() => setEditing(null)}>{t('common.cancel')}</button>
+              <button type="submit" className="btn primary">{t('common.save')}</button>
             </div>
           </form>
         </Modal>

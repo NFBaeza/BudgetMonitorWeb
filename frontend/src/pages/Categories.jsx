@@ -2,12 +2,16 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../supabaseClient'
 import { useAuth } from '../auth/AuthProvider'
 import Modal from '../components/Modal'
+import { useI18n } from '../i18n/LanguageProvider'
 
 const TYPES = ['income', 'expense', 'transfer', 'investment']
 const emptyForm = { name: '', type: 'expense' }
 
 export default function Categories() {
   const { user } = useAuth()
+  const { t, tCat } = useI18n()
+  // Category `type` codes are DB values; only the displayed label is localized.
+  const typeLabel = (type) => (TYPES.includes(type) ? t(`categories.type.${type}`) : type)
   const [rows, setRows] = useState([])
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(null)
@@ -43,7 +47,7 @@ export default function Categories() {
   }
 
   async function remove(r) {
-    if (!confirm(`Delete category "${r.name}"?`)) return
+    if (!confirm(t('categories.deleteConfirm', { name: r.name }))) return
     const { error } = await supabase.from('categories').delete().eq('id', r.id)
     if (error) return setError(error.message)
     await load()
@@ -52,22 +56,22 @@ export default function Categories() {
   return (
     <div>
       <div className="page-head">
-        <h2>Categories</h2>
-        <button className="btn primary" onClick={openNew}>+ Add</button>
+        <h2>{t('nav.categories')}</h2>
+        <button className="btn primary" onClick={openNew}>+ {t('common.add')}</button>
       </div>
       {error && <div className="alert error">{error}</div>}
 
       <div className="card">
         <table className="table">
-          <thead><tr><th>Name</th><th>Type</th><th></th></tr></thead>
+          <thead><tr><th>{t('categories.nameLabel')}</th><th>{t('categories.typeLabel')}</th><th></th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td>{r.name}</td>
-                <td><span className={`tag ${r.type}`}>{r.type}</span></td>
+                <td>{tCat(r.name)}</td>
+                <td><span className={`tag ${r.type}`}>{typeLabel(r.type)}</span></td>
                 <td className="right nowrap">
-                  <button className="link" onClick={() => openEdit(r)}>Edit</button>
-                  <button className="link danger" onClick={() => remove(r)}>Delete</button>
+                  <button className="link" onClick={() => openEdit(r)}>{t('common.edit')}</button>
+                  <button className="link danger" onClick={() => remove(r)}>{t('common.delete')}</button>
                 </td>
               </tr>
             ))}
@@ -76,20 +80,20 @@ export default function Categories() {
       </div>
 
       {editing && (
-        <Modal title={editing.id ? 'Edit category' : 'Add category'} onClose={() => setEditing(null)}>
+        <Modal title={editing.id ? t('categories.editTitle') : t('categories.addTitle')} onClose={() => setEditing(null)}>
           <form onSubmit={save} className="form">
-            <label>Name</label>
+            <label>{t('categories.nameLabel')}</label>
             <input value={form.name} required onChange={(e) => setForm({ ...form, name: e.target.value })} />
 
-            <label>Type</label>
+            <label>{t('categories.typeLabel')}</label>
             <select value={form.type} disabled={!!editing.id}
               onChange={(e) => setForm({ ...form, type: e.target.value })}>
-              {TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+              {TYPES.map((ty) => <option key={ty} value={ty}>{typeLabel(ty)}</option>)}
             </select>
 
             <div className="row gap end">
-              <button type="button" className="btn" onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" className="btn primary">Save</button>
+              <button type="button" className="btn" onClick={() => setEditing(null)}>{t('common.cancel')}</button>
+              <button type="submit" className="btn primary">{t('common.save')}</button>
             </div>
           </form>
         </Modal>

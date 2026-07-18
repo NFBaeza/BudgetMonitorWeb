@@ -8,6 +8,22 @@
 
 import { supabase } from '../supabaseClient'
 
+// Account-type helpers. Types: debit | credit_national | credit_international |
+// investment (plus legacy 'credit', treated as national). Only international
+// credit cards are in USD; everything else is CLP.
+export function isCreditType(type) {
+  return typeof type === 'string' && type.startsWith('credit')
+}
+export function accountCurrency(type) {
+  return type === 'credit_international' ? 'USD' : 'CLP'
+}
+// True for a transaction row on any credit-card account. Credit-card spend is
+// reported separately (its own dashboard pie + the Credit-cards window), so it
+// is kept out of the general totals/pies to avoid double counting.
+function isCreditRow(row) {
+  return isCreditType(row.accounts?.type)
+}
+
 // First/last day of the month for a given Date, as 'YYYY-MM-DD' strings.
 export function monthRange(date) {
   const y = date.getFullYear()
@@ -40,6 +56,7 @@ export async function fetchMonthTransactions(date) {
 export function computeTotals(transactions) {
   const t = { incomes: 0, expenses: 0, investment: 0, savings: 0 }
   for (const row of transactions) {
+    if (isCreditRow(row)) continue // credit cards are reported separately.
     const type = row.categories?.type ?? 'transfer'
     if (type === 'expense') t.expenses += row.amount
     else if (type === 'income') t.incomes += row.amount
@@ -49,11 +66,14 @@ export function computeTotals(transactions) {
   return t
 }
 
-// Sum amount grouped by category name (for the expense pie chart).
-// getAmountByCategory() in the desktop app, filtered to expenses here.
-export function expensesByCategory(transactions) {
+// Sum expense amount grouped by category name (for the pie charts). Credit-card
+// rows are excluded by default (the general pie is debit/cash only); pass
+// { includeCredit: true } for a single card's own pie, where `transactions` has
+// already been narrowed to that card.
+export function expensesByCategory(transactions, { includeCredit = false } = {}) {
   const map = new Map()
   for (const row of transactions) {
+    if (!includeCredit && isCreditRow(row)) continue
     if (row.categories?.type !== 'expense') continue
     const name = (row.categories?.name ?? 'uncategorized').toLowerCase()
     map.set(name, (map.get(name) ?? 0) + row.amount)
@@ -64,11 +84,11 @@ export function expensesByCategory(transactions) {
 // Credit-card summaries: limit, used (this month), available.
 // Port of getAllCreditSummaries(): per credit account, sum the month's spend.
 export async function creditSummaries(date) {
-  const { start, end } = monthRange(date)
   const { data: accounts, error: accErr } = await supabase
     .from('accounts')
-    .select('id, name, limit')
-    .eq('type', 'credit')
+    .select('id, name, type, limit')
+    .in('type', ['credit', 'credit_national', 'credit_international'])
+    .order('name')
   if (accErr) throw accErr
 
   const transactions = await fetchMonthTransactions(date)
@@ -80,12 +100,92 @@ export async function creditSummaries(date) {
   return (accounts ?? []).map((a) => {
     const used = usedByAccount.get(a.id) ?? 0
     const limit = a.limit ?? 0
-    return { bankName: a.name, limit, used, available: limit - used }
+    return {
+      id: a.id,
+      bankName: a.name,
+      type: a.type,
+      currency: accountCurrency(a.type),
+      limit,
+      used,
+      available: limit - used,
+    }
   })
 }
 
-// Chilean-peso style formatting (integer amounts, no decimals) to match the desktop.
-export function formatMoney(n) {
+// The credit-card accounts (id/name/type/currency/limit), no month math — for
+// the Credit-cards window's card switcher.
+export async function fetchCreditAccounts() {
+  const { data, error } = await supabase
+    .from('accounts')
+    .select('id, name, type, limit')
+    .in('type', ['credit', 'credit_national', 'credit_international'])
+    .order('name')
+  if (error) throw error
+  return (data ?? []).map((a) => ({
+    id: a.id, name: a.name, type: a.type, currency: accountCurrency(a.type), limit: a.limit ?? 0,
+  }))
+}
+
+// Detail for ONE credit card, for the Credit-cards window. The usage bar
+// (outstanding) and the next-6-payments table use the REAL current month and
+// ignore `monthDate`; the pie + transaction list follow `monthDate`.
+//  - outstanding   : balance still owed = signed charges from the current month
+//                    onward (this month + all future installments).
+//  - futurePayments: signed per-month totals for the next 6 months (driven by
+//                    the importer's expanded installment rows).
+// Signed = charges (expense) add; refunds (income) and payments (transfer) subtract.
+export async function fetchCreditCardDetail(accountId, monthDate) {
+  const now = new Date()
+  const curStart = new Date(now.getFullYear(), now.getMonth(), 1)
+  const fmt = (d) => d.toISOString().slice(0, 10)
+  const { start: selStart, end: selEnd } = monthRange(monthDate)
+  const lower = selStart < fmt(curStart) ? selStart : fmt(curStart)
+
+  const { data, error } = await supabase
+    .from('money_transactions')
+    .select('id, date, amount, description, categories ( name, type )')
+    .eq('account_id', accountId)
+    .gte('date', lower)
+    .order('date', { ascending: false })
+  if (error) throw error
+  const rows = data ?? []
+
+  const signed = (r) => {
+    const t = r.categories?.type
+    return t === 'income' || t === 'transfer' ? -r.amount : r.amount
+  }
+  const monthKey = (r) => String(r.date).slice(0, 7)
+  const sumIn = (pred) => rows.filter(pred).reduce((a, r) => a + signed(r), 0)
+
+  const curKey = fmt(curStart).slice(0, 7)
+  const outstanding = sumIn((r) => monthKey(r) >= curKey)
+
+  const futurePayments = []
+  for (let k = 0; k < 6; k++) {
+    const d = new Date(now.getFullYear(), now.getMonth() + k, 1)
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    futurePayments.push({
+      key,
+      label: `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getFullYear()).slice(2)}`,
+      amount: sumIn((r) => monthKey(r) === key),
+    })
+  }
+
+  const monthTransactions = rows.filter((r) => {
+    const d = String(r.date).slice(0, 10)
+    return d >= selStart && d <= selEnd
+  })
+  const monthPie = expensesByCategory(monthTransactions, { includeCredit: true })
+
+  return { outstanding, futurePayments, monthTransactions, monthPie }
+}
+
+// Money formatting. CLP keeps the desktop's "$1.234" style; USD (international
+// cards) renders as "US$1,234" so dollar amounts are unmistakable in reports.
+export function formatMoney(n, currency = 'CLP') {
+  if (currency === 'USD') {
+    return 'US$' + new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(n || 0)
+  }
   return new Intl.NumberFormat('es-CL', { style: 'currency', currency: 'CLP', maximumFractionDigits: 0 }).format(n || 0)
 }
 
@@ -101,7 +201,7 @@ export async function fetchSavingsHistory(monthsBack = 12) {
 
   const { data, error } = await supabase
     .from('money_transactions')
-    .select('date, amount, categories ( type )')
+    .select('date, amount, categories ( type ), accounts ( type )')
     .gte('date', fmt(startDate))
     .lte('date', `${fmt(endDate)}T23:59:59`)
   if (error) throw error
@@ -126,6 +226,7 @@ export async function fetchSavingsHistory(monthsBack = 12) {
   }
 
   for (const row of data ?? []) {
+    if (isCreditRow(row)) continue // credit cards are reported separately.
     const key = String(row.date).slice(0, 7) // 'YYYY-MM' — string slice avoids TZ drift
     const b = byKey.get(key)
     if (!b) continue

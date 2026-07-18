@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, CartesianGrid } from 'recharts'
 import { fetchSavingsHistory, savingsStats, formatMoney } from '../lib/reports'
+import { chartTooltip, AXIS_STROKE, GRID_STROKE } from '../lib/chartStyles'
+import { useI18n } from '../i18n/LanguageProvider'
 
 const WINDOWS = [12, 9, 6, 3]
 const MAX_MONTHS = 12
 
 export default function Savings() {
+  const { t } = useI18n()
   const [window, setWindow] = useState(12)
   const [history, setHistory] = useState([]) // 12 buckets, oldest -> newest
   const [loading, setLoading] = useState(true)
@@ -29,11 +32,11 @@ export default function Savings() {
   return (
     <div>
       <div className="page-head">
-        <h2>Savings history</h2>
+        <h2>{t('savings.title')}</h2>
         <div className="seg">
           {WINDOWS.map((w) => (
             <button key={w} className={`seg-btn ${window === w ? 'active' : ''}`} onClick={() => setWindow(w)}>
-              {w} mo
+              {t('savings.monthsAbbr', { count: w })}
             </button>
           ))}
         </div>
@@ -42,28 +45,28 @@ export default function Savings() {
       {error && <div className="alert error">{error}</div>}
 
       <div className="cards-row">
-        <Stat label="Max savings" value={stats.max} tone="pos" />
-        <Stat label="Min savings (≥ 0)" value={stats.min} />
-        <Stat label="Average / month" value={stats.average} tone={stats.average >= 0 ? 'pos' : 'neg'} />
-        <Stat label={`Total saved (${window} mo)`} value={stats.total} tone="pos" />
+        <Stat label={t('savings.maxSavings')} value={stats.max} tone="pos" />
+        <Stat label={t('savings.minSavings')} value={stats.min} />
+        <Stat label={t('savings.avgPerMonth')} value={stats.average} tone={stats.average >= 0 ? 'pos' : 'neg'} />
+        <Stat label={t('savings.totalSaved', { count: window })} value={stats.total} tone="pos" />
       </div>
 
       <div className="card">
         <div className="row" style={{ justifyContent: 'space-between' }}>
-          <h3>Monthly savings</h3>
-          <span className="muted small">Savings ratio: {stats.ratio.toFixed(1)}%</span>
+          <h3>{t('savings.monthlySavings')}</h3>
+          <span className="muted small">{t('savings.savingsRatio', { ratio: stats.ratio.toFixed(1) })}</span>
         </div>
         {loading ? (
-          <p className="muted">Loading…</p>
+          <p className="muted">{t('common.loading')}</p>
         ) : (
           <ResponsiveContainer width="100%" height={320}>
             <BarChart data={windowed} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#2c3744" vertical={false} />
-              <XAxis dataKey="label" stroke="#8b98a5" fontSize={12} />
-              <YAxis stroke="#8b98a5" fontSize={12} tickFormatter={(v) => new Intl.NumberFormat('es-CL', { notation: 'compact' }).format(v)} />
+              <CartesianGrid strokeDasharray="3 3" stroke={GRID_STROKE} vertical={false} />
+              <XAxis dataKey="label" stroke={AXIS_STROKE} fontSize={12} />
+              <YAxis stroke={AXIS_STROKE} fontSize={12} tickFormatter={(v) => new Intl.NumberFormat('es-CL', { notation: 'compact' }).format(v)} />
               <Tooltip
-                formatter={(v) => [formatMoney(v), 'Savings']}
-                contentStyle={{ background: '#1a212b', border: '1px solid #2c3744', borderRadius: 8 }}
+                formatter={(v) => [formatMoney(v), t('savings.tooltipLabel')]}
+                {...chartTooltip}
               />
               <Bar dataKey="savings" radius={[4, 4, 0, 0]}>
                 {windowed.map((b, i) => (
