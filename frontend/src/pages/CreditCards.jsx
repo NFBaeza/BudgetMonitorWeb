@@ -1,14 +1,10 @@
 import { useEffect, useState } from 'react'
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend } from 'recharts'
+import { supabase } from '../supabaseClient'
 import MonthPicker from '../components/MonthPicker'
+import TransactionEditor from '../components/TransactionEditor'
+import CategoryPie from '../components/CategoryPie'
 import { fetchCreditAccounts, fetchCreditCardDetail, formatMoney } from '../lib/reports'
-import { chartTooltip } from '../lib/chartStyles'
 import { useI18n } from '../i18n/LanguageProvider'
-
-const COLORS = [
-  '#4f8cff', '#34d399', '#f59e0b', '#ef4444', '#a78bfa', '#ec4899', '#14b8a6', '#f97316',
-  '#facc15', '#38bdf8', '#a3e635', '#fb7185', '#818cf8', '#e879f9', '#2dd4bf', '#f472b6',
-]
 
 export default function CreditCards() {
   const { t, tCat } = useI18n()
@@ -18,6 +14,11 @@ export default function CreditCards() {
   const [detail, setDetail] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [editing, setEditing] = useState(null) // row being edited, or null
+  // Bumped after a save/delete to re-run the detail effect: an edit can change
+  // the amount, date or category, so the usage bar, the payments table and the
+  // pie all have to be recomputed, not just the row in the list.
+  const [reloadKey, setReloadKey] = useState(0)
 
   // Card list is month-independent — load once.
   useEffect(() => {
@@ -42,7 +43,14 @@ export default function CreditCards() {
       .catch((e) => alive && setError(e.message))
       .finally(() => alive && setLoading(false))
     return () => { alive = false }
-  }, [card?.id, date])
+  }, [card?.id, date, reloadKey])
+
+  async function remove(row) {
+    if (!confirm(t('transactions.confirmDelete'))) return
+    const { error: delError } = await supabase.from('money_transactions').delete().eq('id', row.id)
+    if (delError) return setError(delError.message)
+    setReloadKey((k) => k + 1)
+  }
 
   return (
     <div>
@@ -96,15 +104,7 @@ export default function CreditCards() {
               ) : (detail?.monthPie?.length ?? 0) === 0 ? (
                 <p className="muted">{t('cards.noSpend')}</p>
               ) : (
-                <ResponsiveContainer width="100%" height={320}>
-                  <PieChart>
-                    <Pie data={detail.monthPie.map((d) => ({ ...d, name: tCat(d.name) }))} dataKey="value" nameKey="name" outerRadius={115} label>
-                      {detail.monthPie.map((_, n) => <Cell key={n} fill={COLORS[n % COLORS.length]} />)}
-                    </Pie>
-                    <Tooltip formatter={(v) => formatMoney(v, card.currency)} {...chartTooltip} />
-                    <Legend />
-                  </PieChart>
-                </ResponsiveContainer>
+                <CategoryPie data={detail.monthPie} currency={card.currency} height={320} radius={115} />
               )}
             </div>
           </div>
@@ -118,7 +118,7 @@ export default function CreditCards() {
             ) : (
               <table className="table">
                 <thead>
-                  <tr><th>{t('cards.date')}</th><th>{t('cards.description')}</th><th>{t('cards.category')}</th><th className="right">{t('cards.amount')}</th></tr>
+                  <tr><th>{t('cards.date')}</th><th>{t('cards.description')}</th><th>{t('cards.category')}</th><th className="right">{t('cards.amount')}</th><th></th></tr>
                 </thead>
                 <tbody>
                   {detail.monthTransactions.map((r) => (
@@ -129,6 +129,10 @@ export default function CreditCards() {
                       <td className={`right ${r.categories?.type === 'income' ? 'pos' : ''}`}>
                         {formatMoney(r.amount, card.currency)}
                       </td>
+                      <td className="right nowrap">
+                        <button className="link" onClick={() => setEditing(r)}>{t('common.edit')}</button>
+                        <button className="link danger" onClick={() => remove(r)}>{t('common.delete')}</button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -136,6 +140,14 @@ export default function CreditCards() {
             )}
           </div>
         </>
+      )}
+
+      {editing && (
+        <TransactionEditor
+          row={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); setReloadKey((k) => k + 1) }}
+        />
       )}
     </div>
   )

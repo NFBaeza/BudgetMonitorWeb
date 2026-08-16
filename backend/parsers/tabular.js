@@ -32,7 +32,8 @@ const simplified = (s) => String(s ?? '').trim().replace(/\s+/g, ' ')
 // Canonical dedup key: a case/accent/punctuation-insensitive form of the
 // display description, stored in original_description so re-imports dedup on
 // date+amount+account+original_description regardless of casing/punctuation
-// noise. Used by the Wise CSV parser below.
+// noise. Used by the Wise CSV parser below, and by the BICE credit parser to
+// match header labels regardless of accents/symbols ("Categoría", "Monto $").
 function canonicalKey(display) {
   return String(display || '')
     .toUpperCase()
@@ -60,6 +61,17 @@ function clpToInt(v) {
   return Number.isFinite(n) ? Math.abs(n) : 0
 }
 
+// True when a Monto cell reads as money OUT-of-sign (negative): a real negative
+// number, a leading "-", or an accounting "(1.234)" parenthesized value. Used by
+// the BICE credit parser to tell an abono (shown negative, like the summary's
+// "Total Abonos -111.799") from a cargo, since clpToInt() has already dropped the
+// sign by taking the absolute value.
+function isNegativeAmount(v) {
+  if (typeof v === 'number') return v < 0
+  const s = String(v ?? '')
+  return s.includes('-') || /^\s*\(.*\)\s*$/.test(s)
+}
+
 // Normalize a date cell/string to "YYYY-MM-DD". Handles Date objects, ISO,
 // dd/mm/yyyy, and "dd <mon> yyyy" / "dd/MMM/yyyy" (Spanish or English month).
 function isoDate(v) {
@@ -84,7 +96,7 @@ function addMonthsIso(year, month, day, n) {
 }
 
 function unsupported(bank, accountType) {
-  const err = new Error(`No ${bank} ${accountType} tabular parser. Implemented: BICE/Estado/Santander/Wise debit, Chile debit+credit. Use a supported export or import the PDF.`)
+  const err = new Error(`No ${bank} ${accountType} tabular parser. Implemented: BICE debit+credit (national), Estado/Santander/Wise debit, Chile debit+credit. Use a supported export or import the PDF.`)
   err.status = 422
   return err
 }
@@ -152,7 +164,7 @@ const BICE_COL = { date: 1, dir: 2, desc: 3, amount: 4 }
 const biceIsDir = (v) => /^\s*(cargos|abonos)\s*$/i.test(String(v))
 
 function parseBice(grid, accountType, accountName) {
-  if (accountType === 'credit') throw unsupported('BICE', 'credit')
+  if (accountType === 'credit') return parseBiceCredit(grid, accountName)
   // Skip the metadata preamble + header row to the first Categoría=Cargos/Abonos
   // row, robust to however many header rows precede it.
   let row = 0
@@ -175,6 +187,177 @@ function parseBice(grid, accountType, accountName) {
       description: cleanBiceDescription(rawDesc),
       account: accountName,
     })
+  }
+  return out
+}
+
+// --- BICE credit — national card ("Movimientos Nacionales de Tarjeta de
+// Crédito") --------------------------------------------------------------------
+// A different export from the debit cartola: BANCO BICE header, then a Resumen
+// with "Total Abonos" (negative) / "Total Cargos", then a movements table with
+// header row "Fecha | Categoría | Detalle | … | Cuotas | Monto $" and rows until
+// a blank row or the "* Movimientos sujetos a confirmación …" footer.
+//
+// Columns are resolved from the header row's own labels rather than fixed
+// offsets, because this export can't be addressed by Excel column letter: its
+// sheet range starts at B3, and sheet_to_json() lays each row out relative to
+// that origin, so grid index 0 is column B, not A. (The debit cartola ranges
+// from A1, which is why BICE_COL above can hardcode offsets.) Label lookup is
+// accent/punctuation-insensitive via canonicalKey since the file ships
+// "Categoria" unaccented and the amount header as "Monto $"; it also absorbs
+// the empty spacer columns BICE leaves between Detalle and Cuotas.
+//
+// Direction: unlike debit there is no per-row Cargos/Abonos column. A charge
+// (cargo) is a positive Monto; a payment/refund/reversal (abono) is shown
+// negative, matching the summary's negative "Total Abonos". Per the user's
+// budgeting model a credit-card abono is NEVER income — that money isn't yours,
+// it's paying the card down — so every abono books as 'card payment', which
+// importer.js types as a *transfer* (excluded from both income and expense).
+// Only debit distinguishes deposit/refund vs expense. (If a real export ever
+// shows abonos as positive, add a Detalle-keyword fallback here.)
+//
+// Category: BICE ships a Spanish "Categoría" column, but the whole app keys
+// income/expense math on the shared classifier's English category names, and
+// every other parser classifies from the description. We do the same (classify
+// the raw Detalle) so the taxonomy and reports stay consistent instead of
+// spawning parallel Spanish categories all typed as generic 'expense'.
+//
+// Cuotas: an installment purchase ("0 de 6") is projected into one row per
+// remaining installment, each a month apart from the Fecha. BICE's Monto on
+// such a row is the purchase TOTAL, so each projected row bills Monto/total —
+// unlike the Banco de Chile credit export, which already states the per-cuota
+// amount and is therefore repeated as-is by that parser. Each projected row is
+// tagged "(n/total)" in its description so an installment is identifiable
+// wherever it surfaces.
+//
+// The Cuotas COLUMN decides that plan wherever it states one. It doesn't
+// always: a pending ("*") row was seen carrying a "00-06 CUOTA" tag in its
+// Detalle while its Cuotas cell still read "1 de 1", BICE apparently not having
+// confirmed the plan yet. So when the column says "1 de 1" the Detalle's own tag
+// is consulted as the fallback — it is the only plan BICE gives for those rows.
+// The column always wins where it says anything real; the tag only fills a gap.
+
+// Header labels, canonicalKey-normalized. Categoría is deliberately absent — we
+// classify from Detalle (see above), so it's never read.
+const BICE_CREDIT_LABELS = { date: 'FECHA', desc: 'DETALLE', cuotas: 'CUOTAS', amount: 'MONTO' }
+
+// Locate the movements header row and map each label to its column index.
+// Anchors on an exact "Fecha" cell: the Resumen block above carries an "Inicio
+// periodo" date but no such header, so this can't latch onto it. Returns null
+// when no row carries both a Fecha and the Detalle/Monto pair we need; Cuotas
+// may be missing (-1), which just disables installment expansion.
+function findBiceCreditHeader(grid) {
+  for (let r = 0; r < grid.length; r++) {
+    const cells = (grid[r] || []).map(canonicalKey)
+    const date = cells.indexOf(BICE_CREDIT_LABELS.date)
+    if (date === -1) continue
+    const col = {
+      date,
+      desc: cells.indexOf(BICE_CREDIT_LABELS.desc),
+      cuotas: cells.indexOf(BICE_CREDIT_LABELS.cuotas),
+      amount: cells.indexOf(BICE_CREDIT_LABELS.amount),
+    }
+    if (col.desc !== -1 && col.amount !== -1) return { header: r, col }
+  }
+  return null
+}
+
+// "X de Y" -> {current, total}; null when the cell isn't an installment marker.
+const _BICE_CUOTA_RX = /(\d+)\s*de\s*(\d+)/i
+function parseBiceCuotas(v) {
+  const m = String(v ?? '').match(_BICE_CUOTA_RX)
+  return m ? { current: parseInt(m[1], 10), total: parseInt(m[2], 10) } : null
+}
+
+// The installment plan for a movement. The Cuotas column wins whenever it names
+// a real plan; a bare "1 de 1" is treated as "BICE hasn't said", so the Detalle's
+// own "NN-NN CUOTA" tag (same current-total ordering) fills in. Falls back to the
+// column's own value so a row with neither still bills once.
+function biceCuotaPlan(cuotasCell, rawDesc) {
+  const fromColumn = parseBiceCuotas(cuotasCell)
+  if (fromColumn && fromColumn.total > 1) return fromColumn
+  const m = String(rawDesc ?? '').match(_BICE_CREDIT_CUOTA_TAG_RX)
+  return m ? { current: parseInt(m[1], 10), total: parseInt(m[2], 10) } : fromColumn
+}
+
+// Display cleaners for the credit Detalle: drop the leading "*" pending marker,
+// the "NN-NN CUOTA" installment tag, and the near-universal trailing "COMPRAS".
+// The tag goes because it describes the SOURCE row, not the installment each
+// projected row stands for, and it drifts month to month; parseBiceCredit puts
+// back a normalized "(n/total)" per projected cuota instead.
+// We classify the RAW Detalle (before this), where merchant rules
+// outrank the generic /compra/ rule, so the "COMPRAS" suffix never shadows a
+// real category and only unmatched rows fall through to 'purchase'.
+const _BICE_CREDIT_PENDING_RX = /^\*+\s*/
+// Captures current/total so biceCuotaPlan() can read the plan off the same tag
+// this strips for display.
+const _BICE_CREDIT_CUOTA_TAG_RX = /\s*\b(\d{2})-(\d{2})\s*cuota\b/i
+const _BICE_CREDIT_COMPRAS_RX = /\s*\bcompras\b\.?\s*$/i
+function cleanBiceCreditDescription(desc) {
+  let d = simplified(desc)
+    .replace(_BICE_CREDIT_PENDING_RX, '')
+    .replace(_BICE_CREDIT_CUOTA_TAG_RX, '')
+    .replace(_BICE_CREDIT_COMPRAS_RX, '')
+  return d.replace(/\s+/g, ' ').replace(_BICE_TRAIL_RX, '').trim()
+}
+
+function parseBiceCredit(grid, accountName) {
+  const found = findBiceCreditHeader(grid)
+  if (!found) {
+    const err = new Error('No BICE credit movements found (expected a "Fecha | Categoría | Detalle | Cuotas | Monto" header). Is this a BICE "Movimientos Nacionales de Tarjeta de Crédito" export?')
+    err.status = 422
+    throw err
+  }
+  const { header, col } = found
+
+  const out = []
+  for (let row = header + 1; row < grid.length; row++) {
+    const date = isoDate(g(grid, row, col.date))
+    if (!date) break // blank row or the "* Movimientos sujetos …" footer ends the table
+    const rawMonto = g(grid, row, col.amount)
+    const amount = clpToInt(rawMonto)
+    const rawDesc = simplified(g(grid, row, col.desc))
+    const description = cleanBiceCreditDescription(rawDesc)
+
+    if (isNegativeAmount(rawMonto)) {
+      // Abono (payment/refund/reversal) -> transfer, never income. Never expanded.
+      out.push({ date, amount, category: 'card payment', description, account: accountName })
+      continue
+    }
+
+    // Cargo (charge) -> expense. Expand installment plans into future months.
+    const category = classify(rawDesc)
+    const plan = biceCuotaPlan(g(grid, row, col.cuotas), rawDesc)
+    if (plan && plan.total > 1 && plan.current < plan.total) {
+      const [by, bm, bd] = date.split('-').map(Number)
+      // Monto on an installment row is the purchase TOTAL, not the monthly
+      // cuota, so each installment bills amount/total. The integer-CLP remainder
+      // rides on the earliest cuotas, and the split is keyed to each cuota's
+      // ABSOLUTE index in the plan (not its position in this projection), so a
+      // given installment carries the same value no matter which statement
+      // projected it — the importer dedups on amount, and a drifting split
+      // would re-insert the same cuota instead of collapsing it.
+      const each = Math.floor(amount / plan.total)
+      const extra = amount - each * plan.total
+      for (let n = plan.current; n < plan.total; n++) {
+        out.push({
+          date: addMonthsIso(by, bm, bd, n - plan.current),
+          amount: each + (n < extra ? 1 : 0),
+          category,
+          // Each projected row says which installment it is, so a bare
+          // "MP MERCADO LIBRE 3.489" in a future month is readable on its own.
+          // Numbered 1-based off the ABSOLUTE index for the same reason the
+          // amount split is: cuota 4 reads "(4/6)" whichever statement projected
+          // it, so it dedups against itself rather than doubling up.
+          description: `${description} (${n + 1}/${plan.total})`,
+          account: accountName,
+        })
+      }
+    } else {
+      // Single charge — also the fallback for a nonsensical plan (current >=
+      // total), where projecting nothing would silently drop a real movement.
+      out.push({ date, amount, category, description, account: accountName })
+    }
   }
   return out
 }

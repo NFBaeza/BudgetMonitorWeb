@@ -129,11 +129,17 @@ export async function fetchCreditAccounts() {
 // Detail for ONE credit card, for the Credit-cards window. The usage bar
 // (outstanding) and the next-6-payments table use the REAL current month and
 // ignore `monthDate`; the pie + transaction list follow `monthDate`.
-//  - outstanding   : balance still owed = signed charges from the current month
-//                    onward (this month + all future installments).
-//  - futurePayments: signed per-month totals for the next 6 months (driven by
-//                    the importer's expanded installment rows).
-// Signed = charges (expense) add; refunds (income) and payments (transfer) subtract.
+//  - outstanding   : the card's used amount = every cuota still to be billed,
+//                    i.e. charges from the current month onward (this month +
+//                    each expanded future installment).
+//  - futurePayments: what falls due each of the next 6 months — only the cuotas
+//                    dated in that month, so [0] is what's payable at the end of
+//                    the current month.
+// Charges (expense) add and refunds (income) subtract, but a 'card payment' is
+// excluded from BOTH: it settles an EARLIER statement, whose cuotas are dated
+// before this window and so were never counted here. Netting it in subtracted a
+// payment against charges it never covered, understating usage and the month's
+// bill by the payment's full amount.
 export async function fetchCreditCardDetail(accountId, monthDate) {
   const now = new Date()
   const curStart = new Date(now.getFullYear(), now.getMonth(), 1)
@@ -143,7 +149,9 @@ export async function fetchCreditCardDetail(accountId, monthDate) {
 
   const { data, error } = await supabase
     .from('money_transactions')
-    .select('id, date, amount, description, categories ( name, type )')
+    // category_id/account_id feed the shared TransactionEditor's selects when a
+    // row is edited straight from the Credit-cards table.
+    .select('id, date, amount, description, category_id, account_id, categories ( name, type )')
     .eq('account_id', accountId)
     .gte('date', lower)
     .order('date', { ascending: false })
@@ -157,8 +165,10 @@ export async function fetchCreditCardDetail(accountId, monthDate) {
   const monthKey = (r) => String(r.date).slice(0, 7)
   const sumIn = (pred) => rows.filter(pred).reduce((a, r) => a + signed(r), 0)
 
+  const isSettlement = (r) => r.categories?.type === 'transfer'
+
   const curKey = fmt(curStart).slice(0, 7)
-  const outstanding = sumIn((r) => monthKey(r) >= curKey)
+  const outstanding = sumIn((r) => !isSettlement(r) && monthKey(r) >= curKey)
 
   const futurePayments = []
   for (let k = 0; k < 6; k++) {
@@ -167,7 +177,7 @@ export async function fetchCreditCardDetail(accountId, monthDate) {
     futurePayments.push({
       key,
       label: `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getFullYear()).slice(2)}`,
-      amount: sumIn((r) => monthKey(r) === key),
+      amount: sumIn((r) => !isSettlement(r) && monthKey(r) === key),
     })
   }
 

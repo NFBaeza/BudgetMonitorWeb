@@ -149,16 +149,24 @@ _CLASSIFIER_RULES = [
     (r"devoluci[oó]n", "refund"),
     (r"\babono\b|dep[oó]sito|reembolso|traspaso\s+de\b|\btef\s+de\b|transf(?:erencia)?\s+de\b", "deposit"),
     (r"lider|walmart|unimarc|jumbo|tottus|ekono|(?:santa|sta)\s*isabel|mayorista\s*10|esencia\s*vegana|laicao|liquimax|(?<!ali)\bexpress\b|hiper", "groceries"),
-    (r"farmacias?\s*(?:ahumada|cruz\s*verde|salcobrand|knop|dr\.?\s*simi)|fasa|cruzverde|salcobrand|ahumada", "drugstore"),
+    (r"farmacias?\s*(?:ahumada|cruz\s*verde|salcobrand|knop|dr\.?\s*simi)|\bfcia\b|fasa|cruz\s*verde|salcobrand|ahumada", "drugstore"),
     (r"uber\s*eats|mcdonald|burger\s*king|starbucks|papa\s*john|domino|dunkin|subway|\bkfc\b|juan\s*maestro|tarragona|pizza|rappi|pedidos\s*ya|cornershop|ifood|doggis|restauran", "food delivery"),
     (r"\bcopec\b|\bshell\b|petrobras|\benex\b|gasolinera|combustible|estaci[oó]n\s*de\s*servicio", "gas"),
-    (r"\befe\b|uber(?!\s*eats)|cabify|didi|\bbeat\b|c[oó]ndor|tur\s*bus|\bbip!?\b|metro\s*s\.?a|recarga\s*bip", "transport"),
+    (r"\befe\b|uber(?!\s*eats)|cabify|didi|\bbeat\b|c[oó]ndor|tur\s*bus|\bbip!?\b|metro\s*s\.?a|recarga\s*bip|red\s*movilidad", "transport"),
+    # Intercity/air travel, kept apart from day-to-day 'transport'. Mirrors the
+    # tabular classifier's 'trip' rule so a PDF and an XLSX of the same card
+    # bucket these merchants identically.
+    (r"\bpasaje|latam\s*airlines?|sky\s*airline|jetsmart|despegar|booking\.?com|airbnb|expedia", "trip"),
     (r"enel|chilquinta|\bcge\b|aguas\s*andinas|aguas\b|esval|essbio|entel|movistar|tel[eé]f[oó]nica|claro|\bwom\b|\bvtr\b|mundo\s*pac[ií]fico|\bgtd\b|telsur|metrogas|gas\s*natural|lipigas|abastible", "utilities"),
     (r"cl[ií]nica|hospital|isapre|fonasa|colmena|consalud|banm[eé]dica|vida\s*tres|megasalud|integram[eé]dica|red\s*salud|dental|[oó]ptica|laboratorio|consulta", "healthcare"),
     (r"universidad|colegio|instituto|escuela|jard[ií]n\s*infantil|\bduoc\b|\binacap\b|\baiep\b|matr[ií]cula|arancel|mensualidad\s*escolar", "education"),
     (r"netflix|spotify|disney|\bhbo\b|amazon\s*prime|prime\s*video|youtube\s*premium|\bsteam\b|playstation|\bxbox\b|nintendo|cineplanet|cinemark|cinepolis|hoyts|apple\.com|google\s*play", "subscription"),
     (r"aliexpress|alibaba|\btemu\b|\bshein\b|\bwish\b|banggood|gearbest|dhgate|\bebay\b", "online shopping"),
-    (r"rosen|decathlon|\bh&?m\b|pc\s*factory|falabella|ripley|paris|la\s*polar|hites|abcdin|sodimac|homecenter|\beasy\b|construmart|imperial|\bcorona\b|\bikea\b|amazon|mercado\s*libre|mercadolibre|merpago|mercado\s*pago", "retail"),
+    # Mercado Libre is a marketplace of arbitrary goods -> plain 'purchase',
+    # ahead of 'retail' (which keeps the Mercado Pago forms for the unrelated
+    # merchants that bill through it). Mirrors the tabular classifier.
+    (r"mercado\s*libr", "purchase"),
+    (r"rosen|decathlon|\bh&?m\b|pc\s*factory|falabella|ripley|paris|la\s*polar|hites|abcdin|sodimac|homecenter|\beasy\b|construmart|imperial|\bcorona\b|\bikea\b|amazon|merpago|mercado\s*pago", "retail"),
     (r"\bzara\b|\bnike\b|\badidas\b|\bpuma\b|\bbata\b|hush\s*puppies|tricot|fashion|forever\s*21|flores", "clothes"),
     (r"\bseguro\b|seguros|mapfre|liberty|bci\s*seguros|chilena\s*consolidada|metlife|zurich|\bhdi\b", "insurance"),
     (r"transferencia|\btransf\b|\btrf\b|\btef\b|\btraspaso\b", "bank transfer"),
@@ -166,7 +174,7 @@ _CLASSIFIER_RULES = [
     (r"pago\s*tarjeta|pago\s*tc|pago.*cr[eé]dito|compra\s+nacional|compra\s+internacional|\bpos\b", "card payment"),
     (r"pago\s*en\s*l[ií]nea|pago.*internet|webpay|servipag|sencillito|caja\s*vecina|paypal|transbank", "online payment"),
     (r"comisi[oó]n(?:es)?|amortizaci[oó]n|impuesto|inter[eé]ses|cargo\s*mantenci[oó]n|costo\s*mantenci[oó]n|mantenci[oó]n", "bank comission"),
-    (r"\bcompra\b", "purchase"),
+    (r"\bcompra\b|\bcuotas?\b", "purchase"),
 ]
 _CLASSIFIER = [(re.compile(p, _IC), c) for p, c in _CLASSIFIER_RULES]
 

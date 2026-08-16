@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=albahaca
-WorkingDirectory=/home/albahaca/BudgetMonitorWeb/backend
+WorkingDirectory=/mnt/ssd/code/BudgetMonitorWeb/backend
 Environment=NODE_ENV=production
 Environment=PORT=3000
 ExecStart=/usr/bin/node server.js

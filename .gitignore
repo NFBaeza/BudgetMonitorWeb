@@ -1,12 +1,25 @@
 node_modules/
 dist/
-.env
-.env.local
 .claude
 *.log
 .DS_Store
 backend/uploads/
-
-# Local bank-statement samples (personal financial data — never commit)
-*.pdf
 backend/parsers/__pycache__/
+
+# Secrets. Ignore every .env variant, not just the bare name — timestamped
+# backups like `.env.bak.20260730` hold the same live keys and were slipping
+# through a plain `.env` rule. Placeholder templates are the one exception.
+.env
+.env.*
+!.env.example
+
+# Local bank-statement samples — real personal financial data, never commit.
+# Statements arrive as PDFs and as spreadsheet/CSV exports, so cover both.
+*.pdf
+*.xlsx
+*.xls
+*.csv
+
+# Timestamped local backups (frontend-dist.bak.YYYYMMDD/, .env.bak.*, ...)
+*.bak
+*.bak.*

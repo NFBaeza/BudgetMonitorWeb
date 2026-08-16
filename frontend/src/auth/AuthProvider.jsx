@@ -8,15 +8,32 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    let active = true
     // Restore an existing session (auto-login), then subscribe to changes.
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session)
-      setLoading(false)
-    })
+    // getSession() rejects when the stored refresh token is expired or revoked;
+    // clearing `loading` only on success would leave the app spinning forever,
+    // so drop the bad session and fall through to the login screen instead.
+    supabase.auth
+      .getSession()
+      .then(({ data, error }) => {
+        if (error) throw error
+        if (active) setSession(data.session)
+      })
+      .catch(async (err) => {
+        console.error('[auth] getSession failed; clearing stored session', err)
+        await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
+        if (active) setSession(null)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
     const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => {
       setSession(s)
     })
-    return () => sub.subscription.unsubscribe()
+    return () => {
+      active = false
+      sub.subscription.unsubscribe()
+    }
   }, [])
 
   const value = {
