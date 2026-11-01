@@ -9,6 +9,10 @@ User=albahaca
 WorkingDirectory=/mnt/ssd/code/BudgetMonitorWeb/backend
 Environment=NODE_ENV=production
 Environment=PORT=3000
+# Listen on every interface: reachable directly on the LAN (http://192.168.1.19:3000)
+# and, via Tailscale Serve proxying to 127.0.0.1:3000, at
+# https://budgetmonitor.tail4b9560.ts.net:8443. Set HOST=127.0.0.1 for tailnet-only.
+Environment=HOST=0.0.0.0
 ExecStart=/usr/bin/node server.js
 Restart=on-failure
 RestartSec=3

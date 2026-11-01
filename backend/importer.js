@@ -84,9 +84,9 @@ export async function bulkImport(supabase, userId, transactions) {
     // `description` is the purified display text (the raw line after the regex
     // cleaners) and is what the user edits. `original_description` is that same
     // purified text, captured once here as a frozen dedup anchor: it does NOT
-    // change when the user later edits `description`. Most parsers (BICE
-    // included) emit no separate `t.original`, so it defaults to the purified
-    // `description`; BancoEstado/Wise instead supply a canonicalized
+    // change when the user later edits `description`. Most parsers emit no
+    // separate `t.original`, so it defaults to the purified `description`;
+    // BancoEstado, Wise and BICE debit instead supply a canonicalized
     // `t.original` to dedup across their own statement layouts.
     const originalDescription = t.original ?? t.description
 

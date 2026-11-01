@@ -118,9 +118,8 @@ def clean_description(desc):
 # description, used as the dedup key (stored in original_description) by the
 # BancoEstado PDF parsers, whose standard and provisional layouts describe the
 # same movement with different casing/punctuation; collapsing those to one key
-# lets date+amount+account+original_description match across both layouts. (BICE
-# no longer uses this — its original_description is just the purified
-# description; see parse_bice_debit.)
+# lets date+amount+account+original_description match across both layouts. BICE
+# compacts it further; see bice_dedup_key.
 _CANON_ACCENTS = str.maketrans("ÁÉÍÓÚÜÑáéíóúüñ", "AEIOUUNAEIOUUN")
 _CANON_STRIP_RX = re.compile(r"[^A-Z0-9 ]+")
 
@@ -143,14 +142,17 @@ _INCOME_CATEGORIES = frozenset(("deposit", "paycheck", "investment", "refund"))
 # ----------------------------------------------------------------------------
 _CLASSIFIER_RULES = [
     (r"sueldo|remuneraci[oó]n|honorario|n[oó]mina|liquidaci[oó]n\s*sueldo|haberes", "paycheck"),
-    (r"inversi[oó]n|corredores|deposito\s*a\s*plazo|fondos?\s*mutuos?|\bffmm\b|cuenta\s*2", "investment"),
+    (r"inversi[oó]n|corredores|fintual|deposito\s*a\s*plazo|fondos?\s*mutuos?|\bffmm\b|cuenta\s*2", "investment"),
     # A refund (devolución) is money coming back to you — income. Before the
     # 'deposit' and merchant rules so "Devolución <merchant>" books as 'refund'.
     (r"devoluci[oó]n", "refund"),
+    # "Cargo por abono/pago de tarjeta de crédito": here "abono" is the card being
+    # paid down, so this has to outrank the 'deposit' rule's \babono\b.
+    (r"abono\s*/\s*pago\s+de\s+tarjeta", "card payment"),
     (r"\babono\b|dep[oó]sito|reembolso|traspaso\s+de\b|\btef\s+de\b|transf(?:erencia)?\s+de\b", "deposit"),
-    (r"lider|walmart|unimarc|jumbo|tottus|ekono|(?:santa|sta)\s*isabel|mayorista\s*10|esencia\s*vegana|laicao|liquimax|(?<!ali)\bexpress\b|hiper", "groceries"),
+    (r"lider|walmart|unimarc|jumbo|tottus|ekono|(?:santa|sta)\s*isabel|mayorista\s*10|esencia\s*vegana|laicao|liquimax|(?<!ali)\bexpress\b|hiper|cugat|soda\s*marina", "groceries"),
     (r"farmacias?\s*(?:ahumada|cruz\s*verde|salcobrand|knop|dr\.?\s*simi)|\bfcia\b|fasa|cruz\s*verde|salcobrand|ahumada", "drugstore"),
-    (r"uber\s*eats|mcdonald|burger\s*king|starbucks|papa\s*john|domino|dunkin|subway|\bkfc\b|juan\s*maestro|tarragona|pizza|rappi|pedidos\s*ya|cornershop|ifood|doggis|restauran", "food delivery"),
+    (r"uber\s*eats|mcdonald|burger\s*king|starbucks|papa\s*john|domino|dunkin|subway|\bkfc\b|juan\s*maestro|tarragona|pizza|rappi|pedidos\s*ya|cornershop|ifood|doggis|restauran|schop\s*dog", "food delivery"),
     (r"\bcopec\b|\bshell\b|petrobras|\benex\b|gasolinera|combustible|estaci[oó]n\s*de\s*servicio", "gas"),
     (r"\befe\b|uber(?!\s*eats)|cabify|didi|\bbeat\b|c[oó]ndor|tur\s*bus|\bbip!?\b|metro\s*s\.?a|recarga\s*bip|red\s*movilidad", "transport"),
     # Intercity/air travel, kept apart from day-to-day 'transport'. Mirrors the
@@ -166,7 +168,7 @@ _CLASSIFIER_RULES = [
     # ahead of 'retail' (which keeps the Mercado Pago forms for the unrelated
     # merchants that bill through it). Mirrors the tabular classifier.
     (r"mercado\s*libr", "purchase"),
-    (r"rosen|decathlon|\bh&?m\b|pc\s*factory|falabella|ripley|paris|la\s*polar|hites|abcdin|sodimac|homecenter|\beasy\b|construmart|imperial|\bcorona\b|\bikea\b|amazon|merpago|mercado\s*pago", "retail"),
+    (r"rosen|decathlon|\bh&?m\b|pc\s*factory|falabella|ripley|paris|la\s*polar|hites|abcdin|sodimac|homecenter|\beasy\b|construmart|imperial|\bcorona\b|\bikea\b|amazon|merpago|mercado\s*pago|\bdbs\b", "retail"),
     (r"\bzara\b|\bnike\b|\badidas\b|\bpuma\b|\bbata\b|hush\s*puppies|tricot|fashion|forever\s*21|flores", "clothes"),
     (r"\bseguro\b|seguros|mapfre|liberty|bci\s*seguros|chilena\s*consolidada|metlife|zurich|\bhdi\b", "insurance"),
     (r"transferencia|\btransf\b|\btrf\b|\btef\b|\btraspaso\b", "bank transfer"),
@@ -219,6 +221,39 @@ _BICE_ROW_RX = re.compile(
     r"(?P<section>Cargos|Abonos)\s+"
     r"(?:(?P<op>\d+|-)\s+)?"
     r"(?P<desc>.*?)\s+\$\s*(?P<amount>-?[\d\.,]+)\b", _IC)
+# Later pages can print the footer double-struck ("PPáággiinnaa 02 ddee 22").
+_BICE_PAGE_FOOTER_RX = re.compile(r"^P+á+g+i+n+a+\s")
+
+# Official cartolas (PDF and XLSX) print "Cargos" on every row, money in included,
+# so a description opening with "Abono" means incoming whatever that column says.
+_BICE_ABONO_RX = re.compile(r"^abono\b", _IC)
+
+# An outgoing transfer reads "Transferencia de <holder> Rut .. desde Banco BICE a
+# <recipient> Rut .. a Cuenta .. de <bank>, el <date> ..."; only the recipient is
+# worth keeping. \s* on the anchors because official exports lose the space where
+# BICE wrapped the line ("KarenDembowski", "Cuenta Vistade").
+_BICE_TRANSFER_RX = re.compile(
+    r"^Transferencia\s+de\b.*?desde\s*Banco\s*BICE\s*a\s+(?P<recipient>.+?)\s*Rut\s+\d", _IC)
+# Noise on card-payment and salary rows. BICE-only, so not in clean_description.
+_BICE_CHANNEL_RX = re.compile(r",?\s*a\s+trav[eé]s\s+del\s+canal\s*digital\b.*$", _IC)
+_BICE_ORIGINATOR_RX = re.compile(r"\boriginador\s+Rut:?\s*[\d.]+-[\dkK]\s+Nombre:\s*", _IC)
+_BICE_NREF_RX = re.compile(r"\(N\.?\s*Ref:?\s*\d*\)\.?", _IC)
+
+
+def clean_bice_description(raw_desc):
+    transfer = _BICE_TRANSFER_RX.search(raw_desc)
+    if transfer:
+        return "Transferencia a " + transfer.group("recipient")
+    desc = raw_desc
+    for rx in (_BICE_CHANNEL_RX, _BICE_ORIGINATOR_RX, _BICE_NREF_RX):
+        desc = rx.sub("", desc)
+    return clean_description(desc)
+
+
+def bice_dedup_key(display):
+    # The same movement reads "Karen Dembowski" in the provisional export and
+    # "KarenDembowski" in the official one, so spacing can't be part of the key.
+    return canonical_key(display).replace(" ", "")
 
 
 def parse_bice_debit(pages):
@@ -235,21 +270,24 @@ def parse_bice_debit(pages):
             return
         day = int(m.group("day"))
         year = int(m.group("year"))
-        raw_desc = simplified(m.group("desc"))
+        # The amount closes the row's first printed line, so what wraps below it
+        # (the recipient, on a transfer) comes after the match.
+        raw_desc = simplified(m.group("desc") + " " + row[m.end():])
         # BICE prints direction in a Cargos/Abonos column: Abonos = money in,
         # Cargos = money out. Use it so a received transfer books as income
         # ('deposit') and a sent one as an expense ('bank transfer'), instead of
         # trusting description wording alone — the classifier's deposit rule only
         # catches "...DE" and misses BICE's common "TRANSFERENCIA DESDE ...",
-        # which then wrongly lands as an outgoing 'bank transfer'.
-        incoming = m.group("section").lower().startswith("abono")
+        # which then wrongly lands as an outgoing 'bank transfer'. The column
+        # can't be trusted to say Abonos, though; see _BICE_ABONO_RX.
+        section_is_abono = m.group("section").lower().startswith("abono")
+        incoming = section_is_abono or _BICE_ABONO_RX.match(raw_desc)
         category = _direction_category(raw_desc, incoming)
-        display = clean_description(raw_desc)
-        # `description` is the purified text (the raw line after the regex
-        # cleaners) and is what the user edits. We emit no separate `original`,
-        # so the importer copies this purified text into `original_description`
-        # once at import and freezes it there as the dedup anchor — it stays put
-        # even after the user edits `description`. Dedup keys on
+        display = clean_bice_description(raw_desc)
+        # `description` is the purified text and is what the user edits.
+        # `original` is its spacing-free key: the importer freezes it in
+        # `original_description` as the dedup anchor, so it stays put even after
+        # the user edits `description`. Dedup keys on
         # date+amount+account+original_description (all stable); category is
         # left out of the key so the user can recategorize without a re-import
         # duplicating the row.
@@ -258,6 +296,7 @@ def parse_bice_debit(pages):
             "amount": round(abs(parse_clp_amount(m.group("amount")))),
             "category": category,
             "description": display,
+            "original": bice_dedup_key(display),
         })
 
     current = ""
@@ -267,7 +306,7 @@ def parse_bice_debit(pages):
             break
         for raw in page.split("\n"):
             line = raw.strip()
-            if line.startswith("Página "):
+            if _BICE_PAGE_FOOTER_RX.match(line):
                 break
             if "Saldos diarios" in line:
                 reached_end = True

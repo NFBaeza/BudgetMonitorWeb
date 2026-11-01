@@ -19,6 +19,9 @@ backend/parsers/__pycache__/
 *.xlsx
 *.xls
 *.csv
+# Parser/classifier review folder. Ignored whole so that formats the extension
+# rules above don't cover (screenshots, .txt, .html exports) stay out too.
+bank-samples/
 
 # Timestamped local backups (frontend-dist.bak.YYYYMMDD/, .env.bak.*, ...)
 *.bak

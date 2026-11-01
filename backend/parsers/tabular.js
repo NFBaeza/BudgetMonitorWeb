@@ -101,23 +101,26 @@ function unsupported(bank, accountType) {
   return err
 }
 
-// --- BICE (xlsx/csv "cartola provisoria" / últimos movimientos) -------------
-// BICE's provisional export lists recent movements not yet on the official PDF
-// cartola. Layout after a metadata preamble (account no., period, Resumen
-// totals): a header row "Fecha | Categoría | Descripción | Monto" then movement
-// rows until the first blank row. Columns (0-indexed): B=1 date ("17 jul 2026"),
-// C=2 Categoría (the literal word "Cargos" = money out / "Abonos" = money in —
-// this is the DIRECTION signal), D=3 description (carries the date/time/RUT/
-// "Monto ..." noise we strip for display), E=4 Monto (always shown positive).
+// --- BICE debit (xlsx/csv cartola, official or provisional) ------------------
+// Both exports open with a metadata preamble (account no., period, Resumen
+// totals), then a header row and movement rows until the first blank row. The
+// provisional one (recent movements not yet on the official cartola) has
+// "Fecha | Categoría | Descripción | Monto"; the official one adds "Nº operación"
+// before Descripción, so columns are found by header label, never by position.
+// Monto is always shown positive; the description carries the date/time/RUT/
+// "Monto ..." noise we strip for display.
 //
-// We mirror the BICE PDF parser (parse_bice_debit in statement_extract.py): the
-// Cargos/Abonos column, not the description wording, decides direction — so a
+// Categoría holds the literal word "Cargos" = money out / "Abonos" = money in,
+// but the official cartola prints "Cargos" on every row, money in included, so a
+// description opening with "Abono" means incoming whatever the column says.
+//
+// We mirror the BICE PDF parser (parse_bice_debit in statement_extract.py): that
+// direction, not the description wording alone, decides the category — so a
 // received transfer books as income ('deposit') and a sent one as 'bank
 // transfer', instead of trusting the classifier (whose deposit rule misses
 // "TRANSFERENCIA DESDE ..."). The display description is cleaned with the SAME
-// regexes as the PDF, and we emit no separate `original`, so a movement present
-// in both files yields an identical original_description and dedups to one row
-// (the importer freezes description -> original_description for BICE).
+// regexes as the PDF, and `original` is its spacing-free key (biceDedupKey), so a
+// movement present in more than one file dedups to one row.
 
 // Categories that mean money coming IN. On an "Abonos" row anything the
 // description-only classifier read as an expense-type is a misread → 'deposit';
@@ -127,6 +130,9 @@ const BICE_INCOME_CATEGORIES = new Set(['deposit', 'paycheck', 'investment', 're
 function biceDirectionCategory(rawDesc, incoming) {
   const category = classify(rawDesc)
   if (incoming) return BICE_INCOME_CATEGORIES.has(category) ? category : 'deposit'
+  // A transfer's text names the receiving bank, so merchant rules fire on noise
+  // ("Cuenta Vista de Mercado Pago" -> retail). Only Fintual changes what it is.
+  if (_BICE_TRANSFER_RX.test(rawDesc)) return category === 'investment' ? category : 'bank transfer'
   // Outgoing (Cargos): a classifier income read is a misread — never let a
   // money-out row count as income.
   if (category === 'deposit' || category === 'paycheck' || category === 'refund') return 'bank transfer'
@@ -147,17 +153,31 @@ const _BICE_MONTO_RX = /,?\s*monto\s*\$?\s*[\d.,]*\.?/gi
 const _BICE_CONNECTOR_RX = /,?\s*\b(?:a\s*las|el|hrs?\.?|via\s+internet)\b/gi
 const _BICE_DOUBLE_COMMA_RX = /\s*,\s*,+\s*/g
 const _BICE_TRAIL_RX = /[\s,.;:]+$/
+// Ports of the same-named regexes in statement_extract.py, which explain them.
+const _BICE_ABONO_RX = /^abono\b/i
+const _BICE_TRANSFER_RX = /^Transferencia\s+de\b.*?desde\s*Banco\s*BICE\s*a\s+(?<recipient>.+?)\s*Rut\s+\d/i
+const _BICE_CHANNEL_RX = /,?\s*a\s+trav[eé]s\s+del\s+canal\s*digital\b.*$/i
+const _BICE_ORIGINATOR_RX = /\boriginador\s+Rut:?\s*[\d.]+-[\dkK]\s+Nombre:\s*/i
+const _BICE_NREF_RX = /\(N\.?\s*Ref:?\s*\d*\)\.?/i
 
 function cleanBiceDescription(desc) {
   let d = simplified(desc)
-  for (const rx of [_BICE_TIME_RX, _BICE_DATE_RX, _BICE_BARE_TIME_RX, _BICE_BARE_DATE_RX,
+  const transfer = d.match(_BICE_TRANSFER_RX)
+  if (transfer) return `Transferencia a ${transfer.groups.recipient}`
+  for (const rx of [_BICE_CHANNEL_RX, _BICE_ORIGINATOR_RX, _BICE_NREF_RX,
+    _BICE_TIME_RX, _BICE_DATE_RX, _BICE_BARE_TIME_RX, _BICE_BARE_DATE_RX,
     _BICE_RUT_RX, _BICE_OPNR_RX, _BICE_LONGID_RX, _BICE_MONTO_RX, _BICE_CONNECTOR_RX]) {
     d = d.replace(rx, '')
   }
   return d.replace(_BICE_DOUBLE_COMMA_RX, ', ').replace(/\s+/g, ' ').replace(_BICE_TRAIL_RX, '').trim()
 }
 
-const BICE_COL = { date: 1, dir: 2, desc: 3, amount: 4 }
+// The same movement reads "Karen Dembowski" in the provisional export and
+// "KarenDembowski" in the official one, so spacing can't be part of the key.
+const biceDedupKey = (display) => canonicalKey(display).replace(/ /g, '')
+
+// Header labels, canonicalKey-normalized.
+const BICE_DEBIT_LABELS = { date: 'FECHA', dir: 'CATEGORIA', desc: 'DESCRIPCION', amount: 'MONTO' }
 // A movement row's Categoría cell is exactly "Cargos" or "Abonos". The summary
 // labels ("Total abonos") don't match (anchored, and they sit in another column),
 // so this cleanly marks the movements block and its end (first non-matching row).
@@ -165,26 +185,27 @@ const biceIsDir = (v) => /^\s*(cargos|abonos)\s*$/i.test(String(v))
 
 function parseBice(grid, accountType, accountName) {
   if (accountType === 'credit') return parseBiceCredit(grid, accountName)
-  // Skip the metadata preamble + header row to the first Categoría=Cargos/Abonos
-  // row, robust to however many header rows precede it.
-  let row = 0
-  while (row < grid.length && !biceIsDir(g(grid, row, BICE_COL.dir))) row++
-  if (row >= grid.length) {
-    const err = new Error('No BICE movements found (expected a Categoría column of "Cargos"/"Abonos"). Is this a BICE cartola/últimos-movimientos export?')
+  const found = findBiceHeader(grid, BICE_DEBIT_LABELS)
+  if (!found || found.col.dir === -1) {
+    const err = new Error('No BICE movements found (expected a "Fecha | Categoría | Descripción | Monto" header). Is this a BICE cartola/últimos-movimientos export?')
     err.status = 422
     throw err
   }
+  const { header, col } = found
+
   const out = []
-  for (; row < grid.length; row++) {
-    const dirCell = g(grid, row, BICE_COL.dir)
+  for (let row = header + 1; row < grid.length; row++) {
+    const dirCell = g(grid, row, col.dir)
     if (!biceIsDir(dirCell)) break // blank row / footer ends the movements table
-    const incoming = /abono/i.test(String(dirCell))
-    const rawDesc = simplified(g(grid, row, BICE_COL.desc))
+    const rawDesc = simplified(g(grid, row, col.desc))
+    const incoming = /abono/i.test(String(dirCell)) || _BICE_ABONO_RX.test(rawDesc)
+    const description = cleanBiceDescription(rawDesc)
     out.push({
-      date: isoDate(g(grid, row, BICE_COL.date)),
-      amount: clpToInt(g(grid, row, BICE_COL.amount)),
+      date: isoDate(g(grid, row, col.date)),
+      amount: clpToInt(g(grid, row, col.amount)),
       category: biceDirectionCategory(rawDesc, incoming),
-      description: cleanBiceDescription(rawDesc),
+      description,
+      original: biceDedupKey(description),
       account: accountName,
     })
   }
@@ -241,22 +262,18 @@ function parseBice(grid, accountType, accountName) {
 // classify from Detalle (see above), so it's never read.
 const BICE_CREDIT_LABELS = { date: 'FECHA', desc: 'DETALLE', cuotas: 'CUOTAS', amount: 'MONTO' }
 
-// Locate the movements header row and map each label to its column index.
-// Anchors on an exact "Fecha" cell: the Resumen block above carries an "Inicio
-// periodo" date but no such header, so this can't latch onto it. Returns null
-// when no row carries both a Fecha and the Detalle/Monto pair we need; Cuotas
-// may be missing (-1), which just disables installment expansion.
-function findBiceCreditHeader(grid) {
+// Locate a movements header row and map each label to its column index. Anchors
+// on an exact "Fecha" cell: the Resumen block above carries an "Inicio periodo"
+// date but no such header, so this can't latch onto it. Returns null when no row
+// carries a Fecha plus the description/amount pair every parser needs; any other
+// label may be missing (-1), which for credit's Cuotas just disables installment
+// expansion.
+function findBiceHeader(grid, labels) {
   for (let r = 0; r < grid.length; r++) {
     const cells = (grid[r] || []).map(canonicalKey)
-    const date = cells.indexOf(BICE_CREDIT_LABELS.date)
-    if (date === -1) continue
-    const col = {
-      date,
-      desc: cells.indexOf(BICE_CREDIT_LABELS.desc),
-      cuotas: cells.indexOf(BICE_CREDIT_LABELS.cuotas),
-      amount: cells.indexOf(BICE_CREDIT_LABELS.amount),
-    }
+    if (!cells.includes(labels.date)) continue
+    const col = {}
+    for (const [name, label] of Object.entries(labels)) col[name] = cells.indexOf(label)
     if (col.desc !== -1 && col.amount !== -1) return { header: r, col }
   }
   return null
@@ -302,7 +319,7 @@ function cleanBiceCreditDescription(desc) {
 }
 
 function parseBiceCredit(grid, accountName) {
-  const found = findBiceCreditHeader(grid)
+  const found = findBiceHeader(grid, BICE_CREDIT_LABELS)
   if (!found) {
     const err = new Error('No BICE credit movements found (expected a "Fecha | Categoría | Detalle | Cuotas | Monto" header). Is this a BICE "Movimientos Nacionales de Tarjeta de Crédito" export?')
     err.status = 422
